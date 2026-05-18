@@ -4,6 +4,7 @@ const errorsEl = document.querySelector("#errors");
 const fromEl = document.querySelector("#from");
 const toEl = document.querySelector("#to");
 const refreshEl = document.querySelector("#refresh");
+const refreshLabel = "Обновить события";
 
 function toLocalInputValue(date) {
   const pad = (n) => String(n).padStart(2, "0");
@@ -28,10 +29,11 @@ function providerTitle(name) {
 function renderProviders(status) {
   providersEl.innerHTML = Object.entries(status)
     .map(([name, item]) => {
-      const action = item.auth_path && item.configured
-        ? `<a class="button primary" href="${item.auth_path}">${item.connected ? "Переподключить" : "Подключить"}</a>`
+      const connectPath = item.auth_path || item.connect_path;
+      const action = connectPath && item.configured
+        ? `<a class="button primary" href="${connectPath}">${item.connected ? "Переподключить" : "Подключить"}</a>`
         : "";
-      const disconnect = item.connected && name !== "yandex" ? `<a class="button" href="/disconnect/${name}">Отключить</a>` : "";
+      const disconnect = item.connected ? `<a class="button" href="${item.disconnect_path || `/disconnect/${name}`}">Отключить</a>` : "";
       const label = item.connected ? "подключен" : item.configured ? "настроен" : "не настроен";
       return `<article class="provider">
         <div><strong>${providerTitle(name)}</strong><div class="status">${label}</div></div>
@@ -81,17 +83,25 @@ function escapeHtml(value) {
 }
 
 async function load() {
-  const status = await fetch("/api/status").then((r) => r.json());
-  renderProviders(status);
-  const params = new URLSearchParams({
-    from: isoFromLocalInput(fromEl.value),
-    to: isoFromLocalInput(toEl.value),
-  });
-  const events = await fetch(`/api/events?${params}`).then((r) => r.json());
-  renderEvents(events);
+  refreshEl.disabled = true;
+  refreshEl.textContent = "Обновляю...";
+  try {
+    const status = await fetch("/api/status").then((r) => r.json());
+    renderProviders(status);
+    const params = new URLSearchParams({
+      from: isoFromLocalInput(fromEl.value),
+      to: isoFromLocalInput(toEl.value),
+    });
+    const events = await fetch(`/api/events?${params}`).then((r) => r.json());
+    renderEvents(events);
+  } finally {
+    refreshEl.disabled = false;
+    refreshEl.textContent = refreshLabel;
+  }
 }
 
 initRange();
+refreshEl.textContent = refreshLabel;
 refreshEl.addEventListener("click", load);
 fromEl.addEventListener("change", load);
 toEl.addEventListener("change", load);

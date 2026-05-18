@@ -45,10 +45,12 @@ class Handler(BaseHTTPRequestHandler):
             elif parsed.path.startswith("/auth/") and parsed.path.endswith("/callback"):
                 provider_name = parsed.path.split("/")[2]
                 self.finish_oauth(provider_name, parsed.query)
+            elif parsed.path.startswith("/connect/"):
+                provider_name = parsed.path.split("/")[2]
+                self.connect_provider(provider_name)
             elif parsed.path.startswith("/disconnect/"):
                 provider_name = parsed.path.split("/")[2]
-                APP.store.delete_token(provider_name)
-                self.redirect("/")
+                self.disconnect_provider(provider_name)
             else:
                 self.send_error(404)
         except Exception as exc:  # noqa: BLE001 - local dev server should show actionable errors.
@@ -80,6 +82,21 @@ class Handler(BaseHTTPRequestHandler):
         provider = APP.oauth_provider(provider_name)
         token = provider.exchange_code(code, state_data[1])
         APP.store.save_token(provider_name, token)
+        self.redirect("/")
+
+    def connect_provider(self, provider_name: str) -> None:
+        if provider_name != "yandex":
+            self.redirect(f"/auth/{provider_name}/start")
+            return
+        APP.reload_config()
+        APP.store.set_provider_disabled("yandex", False)
+        self.redirect("/")
+
+    def disconnect_provider(self, provider_name: str) -> None:
+        if provider_name == "yandex":
+            APP.store.set_provider_disabled("yandex", True)
+        else:
+            APP.store.delete_token(provider_name)
         self.redirect("/")
 
     def send_static(self, name: str) -> None:
@@ -141,7 +158,7 @@ def index_html() -> str:
         <h1>Calendar Sync</h1>
         <p>Google, Outlook и Yandex в одном локальном календарном окне.</p>
       </div>
-      <button id="refresh" title="Обновить">Обновить</button>
+      <button id="refresh" title="Загрузить события заново">Обновить события</button>
     </section>
     <section class="providers" id="providers"></section>
     <section class="toolbar">
@@ -159,7 +176,7 @@ def index_html() -> str:
 def main() -> None:
     settings = APP.settings
     server = ThreadingHTTPServer((settings.host, settings.port), Handler)
-    print(f"Calendar Sync running at http://{settings.host}:{settings.port}")
+    print(f"Calendar Sync running at {settings.base_url}")
     server.serve_forever()
 
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .config import Settings
+from .config import Settings, get_settings
 from .models import Event
 from .oauth import OAuthProvider
 from .providers.google import GoogleCalendarProvider
@@ -44,6 +44,9 @@ class CalendarSyncApp:
             )
         )
 
+    def reload_config(self) -> None:
+        self.__init__(get_settings(override_env=True))
+
     def oauth_provider(self, name: str) -> OAuthProvider:
         if name == "google":
             return self.google_oauth
@@ -52,21 +55,28 @@ class CalendarSyncApp:
         raise KeyError(name)
 
     def status(self) -> dict[str, Any]:
+        yandex_connected = self.yandex.configured and not self.store.is_provider_disabled("yandex")
         return {
             "google": {
                 "configured": self.google.configured,
                 "connected": self.store.get_token("google") is not None,
                 "auth_path": "/auth/google/start",
+                "connect_path": None,
+                "disconnect_path": "/disconnect/google",
             },
             "microsoft": {
                 "configured": self.microsoft.configured,
                 "connected": self.store.get_token("microsoft") is not None,
                 "auth_path": "/auth/microsoft/start",
+                "connect_path": None,
+                "disconnect_path": "/disconnect/microsoft",
             },
             "yandex": {
                 "configured": self.yandex.configured,
-                "connected": self.yandex.configured,
+                "connected": yandex_connected,
                 "auth_path": None,
+                "connect_path": "/connect/yandex",
+                "disconnect_path": "/disconnect/yandex",
             },
         }
 
@@ -82,6 +92,8 @@ class CalendarSyncApp:
             ("yandex", self.yandex),
         ):
             if not provider.configured:
+                continue
+            if self.store.is_provider_disabled(name):
                 continue
             if name in {"google", "microsoft"} and self.store.get_token(name) is None:
                 continue

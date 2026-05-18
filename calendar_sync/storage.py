@@ -38,6 +38,15 @@ class TokenStore:
                 )
                 """
             )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS provider_flags (
+                    provider TEXT PRIMARY KEY,
+                    disabled INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL
+                )
+                """
+            )
 
     def create_state(self, provider: str, code_verifier: str) -> str:
         state = secrets.token_urlsafe(32)
@@ -76,6 +85,7 @@ class TokenStore:
                 """,
                 (provider, json.dumps(stored), int(time.time())),
             )
+        self.set_provider_disabled(provider, False)
 
     def get_token(self, provider: str) -> dict[str, Any] | None:
         with self._connect() as conn:
@@ -90,3 +100,22 @@ class TokenStore:
     def delete_token(self, provider: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM oauth_tokens WHERE provider = ?", (provider,))
+
+    def is_provider_disabled(self, provider: str) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT disabled FROM provider_flags WHERE provider = ?",
+                (provider,),
+            ).fetchone()
+        return bool(row and row[0])
+
+    def set_provider_disabled(self, provider: str, disabled: bool) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO provider_flags(provider, disabled, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(provider) DO UPDATE SET disabled = excluded.disabled, updated_at = excluded.updated_at
+                """,
+                (provider, int(disabled), int(time.time())),
+            )

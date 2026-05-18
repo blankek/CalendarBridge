@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 
-def load_dotenv(path: Path | None = None) -> None:
+def load_dotenv(path: Path | None = None, override: bool = False) -> None:
     env_path = path or ROOT / ".env"
     if not env_path.exists():
         return
@@ -19,7 +19,10 @@ def load_dotenv(path: Path | None = None) -> None:
         key, value = line.split("=", 1)
         key = key.strip()
         value = value.strip().strip('"').strip("'")
-        os.environ.setdefault(key, value)
+        if override:
+            os.environ[key] = value
+        else:
+            os.environ.setdefault(key, value)
 
 
 def env(name: str, default: str = "") -> str:
@@ -53,12 +56,12 @@ class Settings:
         return f"{self.base_url}/auth/microsoft/callback"
 
 
-def get_settings() -> Settings:
-    load_dotenv()
+def get_settings(override_env: bool = False) -> Settings:
+    load_dotenv(override=override_env)
     return Settings(
         host=env("APP_HOST", "127.0.0.1"),
         port=int(env("APP_PORT", "8000")),
-        base_url=env("APP_BASE_URL", "http://127.0.0.1:8000").rstrip("/"),
+        base_url=env("APP_BASE_URL", "http://localhost:8000").rstrip("/"),
         app_secret=env("APP_SECRET", "dev-only-change-me"),
         token_db_path=ROOT / env("TOKEN_DB_PATH", "data/calendar_tokens.sqlite3"),
         google_client_id=env("GOOGLE_CLIENT_ID"),

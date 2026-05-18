@@ -128,6 +128,7 @@ class YandexCalDAVProvider:
                             start=parsed.get("DTSTART") or "",
                             end=parsed.get("DTEND") or "",
                             location=parsed.get("LOCATION") or "",
+                            url=yandex_event_url(parsed),
                             raw=parsed,
                         )
                     )
@@ -175,9 +176,19 @@ def parse_ics_events(ics: str) -> list[dict[str, str]]:
             continue
         key_part, value = line.split(":", 1)
         key = key_part.split(";", 1)[0].upper()
-        if key in {"UID", "SUMMARY", "DTSTART", "DTEND", "LOCATION", "DESCRIPTION"}:
+        if key in {"UID", "SUMMARY", "DTSTART", "DTEND", "LOCATION", "DESCRIPTION", "URL"}:
             current[key] = normalize_ics_datetime(unescape_ics(value)) if key.startswith("DT") else unescape_ics(value)
     return events
+
+
+def yandex_event_url(event: dict[str, str]) -> str:
+    if event.get("URL"):
+        return event["URL"]
+    start = event.get("DTSTART", "")
+    date = start[:10] if re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", start) else ""
+    if date:
+        return f"https://calendar.yandex.ru/?show_date={date}"
+    return "https://calendar.yandex.ru/"
 
 
 def normalize_ics_datetime(value: str) -> str:
