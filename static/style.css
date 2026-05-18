@@ -1,0 +1,167 @@
+:root {
+  color-scheme: light;
+  --bg: #f6f7f9;
+  --panel: #ffffff;
+  --line: #d9dee7;
+  --text: #18202c;
+  --muted: #637083;
+  --accent: #0b6bcb;
+  --danger: #b3261e;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, Segoe UI, Arial, sans-serif;
+}
+
+.layout {
+  width: min(1120px, calc(100vw - 32px));
+  margin: 28px auto;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+h1 {
+  margin: 0;
+  font-size: 28px;
+  line-height: 1.15;
+}
+
+p {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+button,
+.button {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  font: inherit;
+  padding: 9px 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.button.primary,
+button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+.providers {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.provider,
+.event {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.provider {
+  padding: 14px;
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: center;
+}
+
+.provider strong {
+  display: block;
+  text-transform: capitalize;
+}
+
+.status {
+  color: var(--muted);
+  font-size: 13px;
+  margin-top: 4px;
+}
+
+.toolbar {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 18px 0;
+}
+
+.toolbar label {
+  color: var(--muted);
+}
+
+input {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font: inherit;
+  padding: 8px 10px;
+  margin-left: 6px;
+}
+
+.events {
+  display: grid;
+  gap: 10px;
+}
+
+.event {
+  padding: 14px;
+  display: grid;
+  grid-template-columns: 180px 1fr 160px;
+  gap: 12px;
+  align-items: start;
+}
+
+.event time,
+.event .source {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.event h2 {
+  margin: 0 0 5px;
+  font-size: 16px;
+}
+
+.event a {
+  color: var(--accent);
+}
+
+.errors {
+  color: var(--danger);
+  margin-bottom: 12px;
+}
+
+@media (max-width: 760px) {
+  .topbar,
+  .provider,
+  .event {
+    display: block;
+  }
+
+  .providers {
+    grid-template-columns: 1fr;
+  }
+
+  .event > * + * {
+    margin-top: 8px;
+  }
+}
