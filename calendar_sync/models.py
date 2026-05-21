@@ -11,6 +11,7 @@ class Calendar:
     id: str
     name: str
     color: str | None = None
+    writable: bool = True
 
 
 @dataclass(frozen=True)

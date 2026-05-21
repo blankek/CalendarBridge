@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
@@ -42,6 +43,12 @@ class YandexCalDAVProvider:
             "Authorization": basic_auth(self.credentials.username, self.credentials.app_password),
             "Depth": depth,
             "Content-Type": "application/xml; charset=utf-8",
+        }
+
+    def _put_headers(self) -> dict[str, str]:
+        return {
+            "Authorization": basic_auth(self.credentials.username, self.credentials.app_password),
+            "Content-Type": "text/calendar; charset=utf-8",
         }
 
     def _url(self, href: str) -> str:
@@ -134,6 +141,30 @@ class YandexCalDAVProvider:
                     )
         return events
 
+    def upsert_event(
+        self,
+        calendar_id: str,
+        payload: dict[str, str],
+        event_id: str | None = None,
+        profile_id: int | None = None,
+    ) -> Event:
+        href = event_id or yandex_event_href(calendar_id)
+        uid = href.rstrip("/").split("/")[-1].removesuffix(".ics")
+        ics = build_ics_event(uid, payload)
+        request(self._url(href), method="PUT", headers=self._put_headers(), data=ics.encode("utf-8"))
+        return Event(
+            provider="yandex",
+            calendar_id=calendar_id,
+            calendar_name=calendar_id,
+            id=href,
+            title=payload["title"],
+            start=payload["start"],
+            end=payload["end"],
+            location=payload.get("location", ""),
+            url=yandex_event_url({"DTSTART": payload["start"]}),
+            raw={"href": href, "ics": ics},
+        )
+
 
 def unfold_ics_lines(ics: str) -> Iterable[str]:
     current = ""
@@ -157,6 +188,15 @@ def unescape_ics(value: str) -> str:
         .replace("\\,", ",")
         .replace("\\;", ";")
         .replace("\\\\", "\\")
+    )
+
+
+def escape_ics(value: str) -> str:
+    return (
+        value.replace("\\", "\\\\")
+        .replace("\n", "\\n")
+        .replace(",", "\\,")
+        .replace(";", "\\;")
     )
 
 
@@ -207,3 +247,36 @@ def to_caldav_utc(value: str) -> str:
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+
+
+def yandex_event_href(calendar_id: str) -> str:
+    return f"{calendar_id.rstrip('/')}/{uuid.uuid4().hex}.ics"
+
+
+def build_ics_event(uid: str, payload: dict[str, str]) -> str:
+    now = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    start = to_ics_datetime(payload["start"])
+    end = to_ics_datetime(payload["end"])
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//CalendarBridge//CalendarBridge Sync//EN",
+        "BEGIN:VEVENT",
+        f"UID:{escape_ics(uid)}",
+        f"DTSTAMP:{now}",
+        f"DTSTART:{start}",
+        f"DTEND:{end}",
+        f"SUMMARY:{escape_ics(payload['title'])}",
+    ]
+    if payload.get("description"):
+        lines.append(f"DESCRIPTION:{escape_ics(payload['description'])}")
+    if payload.get("location"):
+        lines.append(f"LOCATION:{escape_ics(payload['location'])}")
+    lines.extend(["END:VEVENT", "END:VCALENDAR", ""])
+    return "\r\n".join(lines)
+
+
+def to_ics_datetime(value: str) -> str:
+    if "T" not in value and len(value) == 10:
+        return value.replace("-", "")
+    return to_caldav_utc(value)

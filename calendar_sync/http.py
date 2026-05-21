@@ -59,6 +59,29 @@ def get_json(url: str, token: str) -> Any:
     return request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"}).json()
 
 
+def send_json(
+    url: str,
+    token: str,
+    payload: dict[str, Any],
+    method: str = "POST",
+    extra_headers: dict[str, str] | None = None,
+) -> Any:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/json",
+        "Content-Type": "application/json; charset=utf-8",
+    }
+    if extra_headers:
+        headers.update(extra_headers)
+    response = request(
+        url,
+        method=method,
+        headers=headers,
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+    )
+    return response.json() if response.body else {}
+
+
 def post_form(url: str, data: dict[str, Any], auth: str | None = None) -> dict[str, Any]:
     headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
     if auth:

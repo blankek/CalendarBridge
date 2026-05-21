@@ -1,6 +1,7 @@
 import unittest
 
 from calendar_sync.oauth import OAuthProvider, pkce_challenge
+from calendar_sync.providers.google import google_time
 
 
 class OAuthTests(unittest.TestCase):
@@ -22,6 +23,16 @@ class OAuthTests(unittest.TestCase):
         self.assertIn("access_type=offline", url)
         self.assertIn("prompt=consent", url)
         self.assertIn("response_type=code", url)
+
+    def test_google_time_adds_utc_timezone_for_naive_datetime(self):
+        self.assertEqual(
+            google_time("2026-05-22T13:00:00"),
+            {"dateTime": "2026-05-22T13:00:00", "timeZone": "UTC"},
+        )
+        self.assertEqual(
+            google_time("2026-05-22T13:00:00+05:00"),
+            {"dateTime": "2026-05-22T13:00:00+05:00"},
+        )
 
 
 if __name__ == "__main__":
