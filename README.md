@@ -1,68 +1,258 @@
-# Calendar Sync Starter
+# CalendarBridge
 
-Локальное приложение-агрегатор для чтения событий из Google Calendar, Microsoft Outlook Calendar и Yandex Calendar.
+CalendarBridge - локальное Python-приложение для объединения календарей команды из Google Calendar, Outlook Calendar и Yandex Calendar.
 
-## Как это устроено
+Сервис позволяет пользователям подключать личные календари, объединяться в команды и синхронизировать события между участниками команды. Основной backend построен на FastAPI, а для администрирования данных подключена Django Admin.
 
-- Google: OAuth 2.0 authorization code + Google Calendar API.
-- Outlook/Microsoft 365: OAuth 2.0 authorization code + Microsoft Graph Calendar API.
-- Yandex: CalDAV через пароль приложения Yandex ID.
-- Главная страница: расписание событий из подключенных календарей.
-- Профили: у каждого пользователя есть отдельный профиль, к которому привязываются его календари.
-- Роли: `Разработчик`, `Менеджер`, `Руководитель`.
-- Команды: профили пользователей объединяются в команды, после чего сервис создает зеркальные события в календарях остальных профилей.
+## Архитектура
 
-Для первого запуска внешние Python-пакеты не нужны: используется стандартная библиотека.
-
-## Быстрый старт
-
-1. Скопируйте `.env.example` в `.env`.
-2. Зарегистрируйте OAuth-приложения:
-   - Google Cloud Console: включите Google Calendar API, redirect URI `http://127.0.0.1:8000/auth/google/callback`.
-   - Microsoft Entra app registration: redirect URI `http://127.0.0.1:8000/auth/microsoft/callback`.
-3. Для Yandex создайте пароль приложения: Yandex ID -> Безопасность -> Пароли приложений -> Календарь.
-4. Заполните `.env`.
-   - Google scopes: `https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events`.
-   - Microsoft write scope: `openid profile email offline_access User.Read Calendars.ReadWrite`.
-   - После смены scopes отключите и заново подключите Google/Outlook в UI.
-5. Запустите:
-
-```powershell
-python -m calendar_sync.web
+```text
+Frontend
+   |
+   v
+FastAPI
+   |
+   |-- регистрация и вход
+   |-- профили пользователей
+   |-- подключение Google / Outlook / Yandex
+   |-- команды
+   |-- получение расписания
+   |-- синхронизация событий
+   |
+   v
+SQLite database
+   ^
+   |
+Django Admin
+   |
+   |-- роли
+   |-- пользователи
+   |-- профили
+   |-- команды
+   |-- календари
+   |-- токены
+   |-- зеркала синхронизации
 ```
 
-Откройте `http://127.0.0.1:8000`.
+## Почему FastAPI и Django
 
-## Переменные окружения
+FastAPI используется как основной backend приложения:
 
-См. `.env.example`.
+- удобно писать JSON API для фронтенда;
+- есть встроенная документация `/docs`;
+- удобно работать с OAuth redirect, cookies и API-интеграциями;
+- хорошо подходит для сервисной логики синхронизации календарей;
+- не навязывает тяжелую структуру для основного приложения.
 
-## Проверка
+Django используется как административная панель:
+
+- Django Admin уже готова из коробки;
+- можно управлять ролями, профилями, командами и календарями;
+- можно смотреть токены, Yandex-доступы и зеркала событий;
+- не нужно вручную открывать SQLite и править таблицы.
+
+Итого: FastAPI отвечает за работу приложения, Django отвечает за управление данными.
+
+## Возможности
+
+- регистрация и вход по логину и паролю;
+- личный профиль для каждого пользователя;
+- роли: `Разработчик`, `Менеджер`, `Руководитель`;
+- первый зарегистрированный пользователь становится руководителем;
+- новые пользователи по умолчанию становятся разработчиками;
+- руководитель назначает менеджеров и других руководителей;
+- Google Calendar через OAuth и Google Calendar API;
+- Outlook Calendar через OAuth и Microsoft Graph API;
+- Yandex Calendar через CalDAV и пароль приложения;
+- команды пользователей;
+- просмотр расписания выбранной команды;
+- синхронизация событий между календарями участников команды;
+- Django Admin для ручного администрирования данных.
+
+## Установка
+
+Перейдите в папку проекта:
+
+Создайте виртуальное окружение
 
 ```powershell
-python -m unittest discover -s tests
+python -m venv .venv
 ```
 
-## Синхронизация
+Установите зависимости:
 
-1. Подключите провайдеры.
-2. Нажмите `Профиль`, создайте профиль пользователя и нажмите `Импортировать подключенные календари`.
-3. Повторите это для остальных пользователей или добавьте их календари вручную.
-4. В профиле менеджера или руководителя откройте раздел `Команды`, создайте команду и добавьте минимум два профиля с активными календарями.
-5. Нажмите `Синхронизировать`.
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+```
 
-Сервис создает зеркальные события с префиксом `CalendarBridge:` и хранит соответствия в SQLite, чтобы повторный запуск обновлял существующие копии вместо создания дублей.
+## Настройка `.env`
+
+В корне проекта должен быть файл `.env`.
+
+Основные параметры:
+
+```env
+APP_HOST=127.0.0.1
+APP_PORT=8000
+APP_BASE_URL=http://localhost:8000
+APP_SECRET=change-me-to-a-long-random-string
+TOKEN_DB_PATH=data/calendar_tokens.sqlite3
+```
+
+Google:
+
+```env
+GOOGLE_CLIENT_ID=your-google-client-id
+GOOGLE_CLIENT_SECRET=your-google-client-secret
+GOOGLE_SCOPES=https://www.googleapis.com/auth/calendar.readonly https://www.googleapis.com/auth/calendar.events
+```
+
+Microsoft:
+
+```env
+MICROSOFT_CLIENT_ID=your-microsoft-client-id
+MICROSOFT_CLIENT_SECRET=your-microsoft-client-secret
+MICROSOFT_TENANT=common
+MICROSOFT_SCOPES=openid profile email offline_access User.Read Calendars.ReadWrite
+```
+
+Yandex:
+
+```env
+YANDEX_CALDAV_BASE_URL=https://caldav.yandex.ru
+```
+
+Yandex-логин и пароль приложения пользователь вводит уже в личном профиле внутри интерфейса.
+
+## OAuth redirect URI
+
+В Google Cloud Console укажите:
+
+```text
+http://localhost:8000/auth/google/callback
+```
+
+В Microsoft Entra App Registration:
+
+```text
+http://localhost:8000/auth/microsoft/callback
+```
+
+Важно: `APP_BASE_URL` в `.env` должен совпадать с redirect URI. Если в `.env` стоит `http://localhost:8000`, то и в Google/Microsoft должен быть именно `localhost`, а не `127.0.0.1`.
+
+## Подготовка базы и Django Admin
+
+Выполните миграции Django:
+
+```powershell
+.\.venv\Scripts\python.exe -m calendar_sync.django_admin.manage migrate
+```
+
+Создайте администратора Django:
+
+```powershell
+.\.venv\Scripts\python.exe -m calendar_sync.django_admin.manage createsuperuser
+```
+
+Это отдельный администратор для Django Admin. Он не совпадает с обычными пользователями CalendarBridge.
+
+## Запуск
+
+```powershell
+.\.venv\Scripts\python.exe -m calendar_sync.web
+```
+
+После запуска откройте:
+
+```text
+http://localhost:8000
+```
+
+Django Admin:
+
+```text
+http://localhost:8000/admin/
+```
+
+## Как пользоваться
+
+1. Откройте `http://localhost:8000`.
+2. Зарегистрируйте первого пользователя.
+3. Первый пользователь автоматически станет руководителем.
+4. В профиле подключите Google, Outlook или Yandex.
+5. Импортируйте подключенные календари.
+6. Создайте других пользователей.
+7. Через Django Admin или интерфейс руководителя назначьте роли.
+8. Создайте команду и добавьте участников.
+9. На главной странице выберите команду и смотрите ее расписание.
+10. Менеджер или руководитель может нажать `Синхронизировать`.
 
 ## Роли
 
-- `Разработчик`: подключает свои календари и участвует в синхронизации.
-- `Менеджер`: управляет командами и запускает синхронизацию.
-- `Руководитель`: имеет права менеджера и видит обзор профилей, календарей и команд.
+`Разработчик`:
 
-## Что можно развивать дальше
+- подключает свои календари;
+- видит команды, в которых состоит;
+- видит расписание своей команды;
+- участвует в синхронизации через свои подключенные календари.
 
-- Добавить запись/редактирование событий.
-- Зашифровать токены в SQLite через DPAPI/Keyring.
-- Вынести веб-слой на FastAPI/Django.
-- Добавить multi-user модель вместо одного локального пользователя.
-- Добавить webhook/push sync для Google и Microsoft.
+`Менеджер`:
+
+- управляет командами;
+- добавляет и удаляет участников команд;
+- запускает синхронизацию.
+
+`Руководитель`:
+
+- имеет права менеджера;
+- назначает роли пользователям;
+- видит административный обзор;
+- может управлять данными через Django Admin.
+
+## Что можно делать в Django Admin
+
+В Django Admin можно:
+
+- смотреть и редактировать профили;
+- менять роли пользователей;
+- смотреть пользователей CalendarBridge;
+- управлять календарями;
+- включать и отключать календари;
+- создавать и редактировать команды;
+- добавлять профили в команды;
+- смотреть OAuth-токены и Yandex-доступы;
+- смотреть зеркала синхронизированных событий.
+
+## Проверка
+
+Запуск тестов:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest
+```
+
+Проверка JavaScript:
+
+```powershell
+C:\Users\Komba\.cache\codex-runtimes\codex-primary-runtime\dependencies\node\bin\node.exe --check static\app.js
+```
+
+Проверка Django:
+
+```powershell
+.\.venv\Scripts\python.exe -m calendar_sync.django_admin.manage check
+```
+
+## Важные файлы
+
+- `calendar_sync/web.py` - FastAPI-приложение, API-роуты, OAuth-роуты, подключение Django Admin.
+- `calendar_sync/app.py` - бизнес-логика: профили, роли, команды, синхронизация.
+- `calendar_sync/storage.py` - работа с SQLite.
+- `calendar_sync/providers/google.py` - Google Calendar API.
+- `calendar_sync/providers/microsoft.py` - Microsoft Graph Calendar API.
+- `calendar_sync/providers/yandex_caldav.py` - Yandex CalDAV.
+- `calendar_sync/django_admin/` - настройки, модели и админка Django.
+- `static/app.js` - frontend-логика.
+- `static/style.css` - стили интерфейса.
+- `data/calendar_tokens.sqlite3` - локальная база данных.
+

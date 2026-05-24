@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -17,6 +19,7 @@ from .storage import TokenStore
 ROLES = {"developer": "Разработчик", "manager": "Менеджер", "leader": "Руководитель"}
 TEAM_MANAGER_ROLES = {"manager", "leader"}
 OAUTH_PROVIDERS = {"google", "microsoft"}
+PASSWORD_ITERATIONS = 120_000
 
 
 class CalendarSyncApp:
@@ -62,6 +65,52 @@ class CalendarSyncApp:
 
     def delete_oauth_token(self, provider_name: str, profile_id: int | None) -> None:
         self.store.delete_token(provider_name, profile_id)
+
+    def register_user(self, payload: dict[str, Any]) -> dict[str, Any]:
+        login = normalize_login(required(payload, "login"))
+        password = required(payload, "password")
+        if self.store.get_user_by_login(login):
+            raise ValueError("Login already exists")
+        role = "leader" if self.store.count_users() == 0 else "developer"
+        profile_id = self.store.create_profile(display_name=login, email="", role=role)
+        salt, password_hash = hash_password(password)
+        user_id = self.store.create_user(login, salt, password_hash, profile_id)
+        token = self.store.create_session(user_id)
+        user = self.store.get_user_by_id(user_id)
+        return {"session_token": token, "user": self.public_user(user)}
+
+    def login_user(self, payload: dict[str, Any]) -> dict[str, Any]:
+        login = normalize_login(required(payload, "login"))
+        password = required(payload, "password")
+        user = self.store.get_user_by_login(login)
+        if not user or not verify_password(password, str(user["password_salt"]), str(user["password_hash"])):
+            raise PermissionError("Invalid login or password")
+        token = self.store.create_session(int(user["id"]))
+        return {"session_token": token, "user": self.public_user(user)}
+
+    def logout_user(self, token: str | None) -> None:
+        if token:
+            self.store.delete_session(token)
+
+    def current_user(self, token: str | None) -> dict[str, Any] | None:
+        if not token:
+            return None
+        session = self.store.get_session(token)
+        if not session:
+            return None
+        user = self.store.get_user_by_id(int(session["user_id"]))
+        return self.public_user(user) if user else None
+
+    def public_user(self, user: dict[str, Any] | None) -> dict[str, Any]:
+        if not user:
+            raise PermissionError("Authentication required")
+        profile = self.profile_by_id(int(user["profile_id"]))
+        return {
+            "id": int(user["id"]),
+            "login": user["login"],
+            "profile_id": int(user["profile_id"]),
+            "profile": profile,
+        }
 
     def status(self, profile_id: int | None = None) -> dict[str, Any]:
         yandex_credentials = self.store.get_yandex_credentials(profile_id)
@@ -495,6 +544,29 @@ def normalize_role(role: str) -> str:
     if normalized not in ROLES:
         raise ValueError(f"Unknown role: {role}")
     return normalized
+
+
+def normalize_login(login: str) -> str:
+    normalized = login.strip().lower()
+    if len(normalized) < 3:
+        raise ValueError("Login must contain at least 3 characters")
+    return normalized
+
+
+def hash_password(password: str, salt: str | None = None) -> tuple[str, str]:
+    salt = salt or secrets.token_hex(16)
+    digest = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        bytes.fromhex(salt),
+        PASSWORD_ITERATIONS,
+    ).hex()
+    return salt, digest
+
+
+def verify_password(password: str, salt: str, expected_hash: str) -> bool:
+    _, actual_hash = hash_password(password, salt)
+    return hmac.compare_digest(actual_hash, expected_hash)
 
 
 def guess_email(provider: str, calendar_id: str, yandex_username: str) -> str:

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-import json
-import mimetypes
-import urllib.parse
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import os
 from pathlib import Path
 from typing import Any
+
+from fastapi import Body, Cookie, Depends, FastAPI, Query, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.wsgi import WSGIMiddleware
 
 from .app import CalendarSyncApp
 from .config import ROOT, get_settings
@@ -14,222 +16,349 @@ from .oauth import pkce_verifier
 
 APP = CalendarSyncApp(get_settings())
 STATIC_DIR = ROOT / "static"
+SESSION_COOKIE = "calendarbridge_session"
+SESSION_MAX_AGE = 7 * 24 * 60 * 60
+
+WEB_APP = FastAPI(title="CalendarBridge API")
+WEB_APP.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
-class Handler(BaseHTTPRequestHandler):
-    server_version = "CalendarSyncStarter/0.1"
+def mount_django_admin() -> bool:
+    try:
+        import django
+        from django.contrib.admin import __file__ as admin_file
+        from django.core.wsgi import get_wsgi_application
+    except ImportError:
+        return False
 
-    def do_GET(self) -> None:  # noqa: N802
-        parsed = urllib.parse.urlparse(self.path)
-        try:
-            if parsed.path == "/":
-                self.send_html(index_html())
-            elif parsed.path.startswith("/static/"):
-                self.send_static(parsed.path.removeprefix("/static/"))
-            elif parsed.path == "/api/status":
-                query = urllib.parse.parse_qs(parsed.query)
-                profile_id = first(query.get("profile_id"))
-                self.send_json(APP.status(int(profile_id)) if profile_id else APP.status())
-            elif parsed.path == "/api/events":
-                query = urllib.parse.parse_qs(parsed.query)
-                team_id = first(query.get("team_id"))
-                profile_id = first(query.get("profile_id"))
-                events, errors = APP.events(
-                    first(query.get("from")),
-                    first(query.get("to")),
-                    int(team_id) if team_id else None,
-                    int(profile_id) if profile_id else None,
-                )
-                self.send_json(
-                    {
-                        "events": [event.__dict__ for event in events],
-                        "errors": errors,
-                    }
-                )
-            elif parsed.path == "/api/profiles":
-                self.send_json(APP.profiles())
-            elif parsed.path == "/api/accounts":
-                query = urllib.parse.parse_qs(parsed.query)
-                profile_id = first(query.get("profile_id"))
-                self.send_json(APP.accounts(int(profile_id)) if profile_id else APP.accounts())
-            elif parsed.path == "/api/teams":
-                query = urllib.parse.parse_qs(parsed.query)
-                profile_id = first(query.get("profile_id"))
-                self.send_json(APP.teams_for_profile(int(profile_id)) if profile_id else APP.teams())
-            elif parsed.path == "/api/sync-plan":
-                self.send_json(APP.sync_plan())
-            elif parsed.path.startswith("/auth/") and parsed.path.endswith("/start"):
-                provider_name = parsed.path.split("/")[2]
-                query = urllib.parse.parse_qs(parsed.query)
-                profile_id = first(query.get("profile_id"))
-                self.start_oauth(provider_name, int(profile_id) if profile_id else None)
-            elif parsed.path.startswith("/auth/") and parsed.path.endswith("/callback"):
-                provider_name = parsed.path.split("/")[2]
-                self.finish_oauth(provider_name, parsed.query)
-            elif parsed.path.startswith("/disconnect/"):
-                provider_name = parsed.path.split("/")[2]
-                query = urllib.parse.parse_qs(parsed.query)
-                profile_id = first(query.get("profile_id"))
-                self.disconnect_provider(provider_name, int(profile_id) if profile_id else None)
-            else:
-                self.send_error(404)
-        except Exception as exc:  # noqa: BLE001 - local dev server should show actionable errors.
-            self.send_json({"error": str(exc)}, status=403 if isinstance(exc, PermissionError) else 500)
-
-    def do_POST(self) -> None:  # noqa: N802
-        parsed = urllib.parse.urlparse(self.path)
-        try:
-            payload = self.read_json()
-            if parsed.path == "/api/profiles":
-                profile_id = APP.create_profile(payload)
-                self.send_json({"id": profile_id, "profiles": APP.profiles()}, status=201)
-            elif parsed.path.startswith("/api/profiles/") and parsed.path.endswith("/role"):
-                profile_id = int(parsed.path.split("/")[3])
-                APP.update_profile_role(profile_id, payload)
-                self.send_json({"profiles": APP.profiles(), "teams": APP.teams(), "sync_plan": APP.sync_plan()})
-            elif parsed.path == "/api/accounts":
-                account_id = APP.create_account(payload)
-                self.send_json({"id": account_id, "accounts": APP.accounts()}, status=201)
-            elif parsed.path == "/api/yandex-credentials":
-                APP.save_yandex_credentials(payload)
-                profile_id = int(payload["profile_id"]) if payload.get("profile_id") else None
-                self.send_json(
-                    {
-                        "status": APP.status(profile_id),
-                        "profiles": APP.profiles(),
-                        "accounts": APP.accounts(),
-                        "sync_plan": APP.sync_plan(),
-                    }
-                )
-            elif parsed.path == "/api/accounts/discover":
-                profile_id = int(payload["profile_id"]) if payload.get("profile_id") else None
-                imported, errors = APP.discover_accounts(profile_id)
-                self.send_json({"imported": imported, "errors": errors, "accounts": APP.accounts(), "profiles": APP.profiles()})
-            elif parsed.path == "/api/sync":
-                actor_profile_id = int(payload["actor_profile_id"]) if payload.get("actor_profile_id") else None
-                self.send_json(APP.run_sync(first_value(payload.get("from")), first_value(payload.get("to")), actor_profile_id=actor_profile_id))
-            elif parsed.path.startswith("/api/accounts/") and parsed.path.endswith("/enabled"):
-                account_id = int(parsed.path.split("/")[3])
-                APP.set_account_enabled(account_id, bool(payload.get("enabled")))
-                self.send_json({"accounts": APP.accounts(), "sync_plan": APP.sync_plan()})
-            elif parsed.path == "/api/teams":
-                team_id = APP.create_team(payload)
-                self.send_json({"id": team_id, "teams": APP.teams()}, status=201)
-            elif parsed.path.startswith("/api/teams/") and parsed.path.endswith("/members"):
-                team_id = int(parsed.path.split("/")[3])
-                APP.add_team_profile(team_id, int(payload["profile_id"]), payload)
-                self.send_json({"teams": APP.teams(), "sync_plan": APP.sync_plan()})
-            else:
-                self.send_error(404)
-        except Exception as exc:  # noqa: BLE001 - local dev server should show actionable errors.
-            self.send_json({"error": str(exc)}, status=403 if isinstance(exc, PermissionError) else 500)
-
-    def do_DELETE(self) -> None:  # noqa: N802
-        parsed = urllib.parse.urlparse(self.path)
-        try:
-            parts = parsed.path.strip("/").split("/")
-            if len(parts) == 3 and parts[:2] == ["api", "accounts"]:
-                APP.delete_account(int(parts[2]))
-                self.send_json({"accounts": APP.accounts(), "teams": APP.teams(), "sync_plan": APP.sync_plan()})
-            elif len(parts) == 3 and parts[:2] == ["api", "profiles"]:
-                APP.delete_profile(int(parts[2]), query_payload(parsed))
-                self.send_json({"profiles": APP.profiles(), "accounts": APP.accounts(), "teams": APP.teams(), "sync_plan": APP.sync_plan()})
-            elif len(parts) == 3 and parts[:2] == ["api", "teams"]:
-                APP.delete_team(int(parts[2]), query_payload(parsed))
-                self.send_json({"teams": APP.teams(), "sync_plan": APP.sync_plan()})
-            elif len(parts) == 5 and parts[:2] == ["api", "teams"] and parts[3] == "members":
-                APP.remove_team_profile(int(parts[2]), int(parts[4]), query_payload(parsed))
-                self.send_json({"teams": APP.teams(), "sync_plan": APP.sync_plan()})
-            else:
-                self.send_error(404)
-        except Exception as exc:  # noqa: BLE001 - local dev server should show actionable errors.
-            self.send_json({"error": str(exc)}, status=403 if isinstance(exc, PermissionError) else 500)
-
-    def start_oauth(self, provider_name: str, profile_id: int | None = None) -> None:
-        provider = APP.oauth_provider(provider_name)
-        if not provider.configured:
-            self.send_json({"error": f"{provider_name} OAuth is not configured"}, status=400)
-            return
-        if profile_id is None:
-            self.send_json({"error": "Select a profile before connecting a calendar provider"}, status=400)
-            return
-        verifier = pkce_verifier()
-        state = APP.create_oauth_state(provider_name, verifier, profile_id)
-        self.redirect(provider.authorization_url(state, verifier))
-
-    def finish_oauth(self, provider_name: str, raw_query: str) -> None:
-        query = urllib.parse.parse_qs(raw_query)
-        if "error" in query:
-            self.send_html(f"<h1>OAuth error</h1><pre>{html_escape(first(query['error']) or '')}</pre>")
-            return
-        code = first(query.get("code"))
-        state = first(query.get("state"))
-        if not code or not state:
-            self.send_json({"error": "Missing code or state"}, status=400)
-            return
-        state_data = APP.consume_oauth_state(state)
-        if not state_data or state_data[0] != provider_name:
-            self.send_json({"error": "Invalid or expired OAuth state"}, status=400)
-            return
-        provider = APP.oauth_provider(provider_name)
-        token = provider.exchange_code(code, state_data[1])
-        APP.save_oauth_token(provider_name, token, state_data[2])
-        try:
-            APP.discover_accounts(state_data[2])
-        except Exception:
-            pass
-        self.redirect("/")
-
-    def disconnect_provider(self, provider_name: str, profile_id: int | None = None) -> None:
-        if provider_name == "yandex":
-            APP.delete_yandex_credentials(profile_id)
-        else:
-            APP.delete_oauth_token(provider_name, profile_id)
-        self.redirect("/")
-
-    def send_static(self, name: str) -> None:
-        path = (STATIC_DIR / name).resolve()
-        if not str(path).startswith(str(STATIC_DIR.resolve())) or not path.exists():
-            self.send_error(404)
-            return
-        body = path.read_bytes()
-        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def send_json(self, payload: object, status: int = 200) -> None:
-        body = json.dumps(payload, ensure_ascii=False, default=str).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def read_json(self) -> dict[str, Any]:
-        length = int(self.headers.get("Content-Length") or 0)
-        if not length:
-            return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
-
-    def send_html(self, body: str, status: int = 200) -> None:
-        encoded = body.encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(encoded)))
-        self.end_headers()
-        self.wfile.write(encoded)
-
-    def redirect(self, location: str) -> None:
-        self.send_response(302)
-        self.send_header("Location", location)
-        self.end_headers()
+    os.environ.setdefault("DJANGO_SETTINGS_MODULE", "calendar_sync.django_admin.settings")
+    django.setup()
+    admin_static = Path(admin_file).resolve().parent / "static"
+    WEB_APP.mount("/admin-static", StaticFiles(directory=admin_static), name="django-admin-static")
+    WEB_APP.mount("/admin", WSGIMiddleware(get_wsgi_application()))
+    return True
 
 
-def first(values: list[str] | None) -> str | None:
-    return values[0] if values else None
+DJANGO_ADMIN_ENABLED = mount_django_admin()
+
+
+@WEB_APP.exception_handler(PermissionError)
+async def permission_error_handler(_: Request, exc: PermissionError) -> JSONResponse:
+    return JSONResponse({"error": str(exc)}, status_code=403)
+
+
+@WEB_APP.exception_handler(ValueError)
+async def value_error_handler(_: Request, exc: ValueError) -> JSONResponse:
+    return JSONResponse({"error": str(exc)}, status_code=400)
+
+
+def session_token(token: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> str | None:
+    return token
+
+
+def current_user(token: str | None = Depends(session_token)) -> dict[str, Any]:
+    user = APP.current_user(token)
+    if not user:
+        raise PermissionError("Authentication required")
+    return user
+
+
+def profile_id_for_user(
+    user: dict[str, Any],
+    requested_profile_id: object | None = None,
+    allow_leader_choice: bool = False,
+) -> int:
+    own_profile_id = int(user["profile_id"])
+    requested = first_value(requested_profile_id)
+    if not requested:
+        return own_profile_id
+    profile = user.get("profile") or {}
+    if allow_leader_choice and profile.get("role") == "leader":
+        return int(requested)
+    return own_profile_id
+
+
+@WEB_APP.get("/", response_class=HTMLResponse)
+def index() -> str:
+    return index_html()
+
+
+@WEB_APP.get("/api/me")
+def me(token: str | None = Depends(session_token)) -> Any:
+    user = APP.current_user(token)
+    if not user:
+        return JSONResponse({"user": None}, status_code=401)
+    return {"user": user}
+
+
+@WEB_APP.post("/api/register")
+def register(payload: dict[str, Any] | None = Body(default=None)) -> JSONResponse:
+    result = APP.register_user(payload or {})
+    response = JSONResponse({"user": result["user"]}, status_code=201)
+    set_session_cookie(response, result["session_token"])
+    return response
+
+
+@WEB_APP.post("/api/login")
+def login(payload: dict[str, Any] | None = Body(default=None)) -> JSONResponse:
+    result = APP.login_user(payload or {})
+    response = JSONResponse({"user": result["user"]})
+    set_session_cookie(response, result["session_token"])
+    return response
+
+
+@WEB_APP.post("/api/logout")
+def logout(token: str | None = Depends(session_token)) -> JSONResponse:
+    APP.logout_user(token)
+    response = JSONResponse({"ok": True})
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return response
+
+
+@WEB_APP.get("/api/status")
+def status(
+    profile_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    return APP.status(profile_id_for_user(user, profile_id))
+
+
+@WEB_APP.get("/api/events")
+def events(
+    from_: str | None = Query(default=None, alias="from"),
+    to: str | None = Query(default=None),
+    team_id: int | None = Query(default=None),
+    profile_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    viewer_profile_id = profile_id_for_user(user, profile_id)
+    loaded_events, errors = APP.events(from_, to, team_id, viewer_profile_id)
+    return {
+        "events": [event.__dict__ for event in loaded_events],
+        "errors": errors,
+    }
+
+
+@WEB_APP.get("/api/profiles")
+def profiles(_: dict[str, Any] = Depends(current_user)) -> list[dict[str, Any]]:
+    return APP.profiles()
+
+
+@WEB_APP.get("/api/accounts")
+def accounts(
+    profile_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> list[dict[str, Any]]:
+    selected_profile_id = profile_id_for_user(user, profile_id, allow_leader_choice=True)
+    return APP.accounts(selected_profile_id) if selected_profile_id else APP.accounts()
+
+
+@WEB_APP.get("/api/teams")
+def teams(
+    profile_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> list[dict[str, Any]]:
+    return APP.teams_for_profile(profile_id_for_user(user, profile_id))
+
+
+@WEB_APP.get("/api/sync-plan")
+def sync_plan(_: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    return APP.sync_plan()
+
+
+@WEB_APP.post("/api/profiles")
+def create_profile(
+    payload: dict[str, Any] | None = Body(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = dict(payload or {})
+    data["actor_profile_id"] = user["profile_id"]
+    profile_id = APP.create_profile(data)
+    return {"id": profile_id, "profiles": APP.profiles()}
+
+
+@WEB_APP.post("/api/profiles/{profile_id}/role")
+def update_profile_role(
+    profile_id: int,
+    payload: dict[str, Any] | None = Body(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = dict(payload or {})
+    data["actor_profile_id"] = user["profile_id"]
+    APP.update_profile_role(profile_id, data)
+    return {"profiles": APP.profiles(), "teams": APP.teams(), "sync_plan": APP.sync_plan()}
+
+
+@WEB_APP.post("/api/accounts")
+def create_account(
+    payload: dict[str, Any] | None = Body(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = dict(payload or {})
+    data["profile_id"] = profile_id_for_user(user, data.get("profile_id"), allow_leader_choice=True)
+    account_id = APP.create_account(data)
+    return {"id": account_id, "accounts": APP.accounts()}
+
+
+@WEB_APP.post("/api/yandex-credentials")
+def save_yandex_credentials(
+    payload: dict[str, Any] | None = Body(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = dict(payload or {})
+    data["profile_id"] = profile_id_for_user(user, data.get("profile_id"), allow_leader_choice=True)
+    APP.save_yandex_credentials(data)
+    profile_id = int(data["profile_id"]) if data.get("profile_id") else None
+    return {
+        "status": APP.status(profile_id),
+        "profiles": APP.profiles(),
+        "accounts": APP.accounts(),
+        "sync_plan": APP.sync_plan(),
+    }
+
+
+@WEB_APP.post("/api/accounts/discover")
+def discover_accounts(
+    payload: dict[str, Any] | None = Body(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = dict(payload or {})
+    profile_id = profile_id_for_user(user, data.get("profile_id"), allow_leader_choice=True)
+    imported, errors = APP.discover_accounts(profile_id)
+    return {"imported": imported, "errors": errors, "accounts": APP.accounts(), "profiles": APP.profiles()}
+
+
+@WEB_APP.post("/api/sync")
+def run_sync(
+    payload: dict[str, Any] | None = Body(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = payload or {}
+    return APP.run_sync(first_value(data.get("from")), first_value(data.get("to")), actor_profile_id=user["profile_id"])
+
+
+@WEB_APP.post("/api/accounts/{account_id}/enabled")
+def set_account_enabled(
+    account_id: int,
+    payload: dict[str, Any] | None = Body(default=None),
+    _: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = payload or {}
+    APP.set_account_enabled(account_id, bool(data.get("enabled")))
+    return {"accounts": APP.accounts(), "sync_plan": APP.sync_plan()}
+
+
+@WEB_APP.post("/api/teams")
+def create_team(
+    payload: dict[str, Any] | None = Body(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = dict(payload or {})
+    data["actor_profile_id"] = user["profile_id"]
+    team_id = APP.create_team(data)
+    return {"id": team_id, "teams": APP.teams()}
+
+
+@WEB_APP.post("/api/teams/{team_id}/members")
+def add_team_profile(
+    team_id: int,
+    payload: dict[str, Any] | None = Body(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    data = dict(payload or {})
+    data["actor_profile_id"] = user["profile_id"]
+    APP.add_team_profile(team_id, int(data["profile_id"]), data)
+    return {"teams": APP.teams(), "sync_plan": APP.sync_plan()}
+
+
+@WEB_APP.delete("/api/accounts/{account_id}")
+def delete_account(account_id: int, _: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    APP.delete_account(account_id)
+    return {"accounts": APP.accounts(), "teams": APP.teams(), "sync_plan": APP.sync_plan()}
+
+
+@WEB_APP.delete("/api/profiles/{profile_id}")
+def delete_profile(profile_id: int, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    APP.delete_profile(profile_id, {"actor_profile_id": user["profile_id"]})
+    return {"profiles": APP.profiles(), "accounts": APP.accounts(), "teams": APP.teams(), "sync_plan": APP.sync_plan()}
+
+
+@WEB_APP.delete("/api/teams/{team_id}")
+def delete_team(team_id: int, user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
+    APP.delete_team(team_id, {"actor_profile_id": user["profile_id"]})
+    return {"teams": APP.teams(), "sync_plan": APP.sync_plan()}
+
+
+@WEB_APP.delete("/api/teams/{team_id}/members/{profile_id}")
+def remove_team_profile(
+    team_id: int,
+    profile_id: int,
+    user: dict[str, Any] = Depends(current_user),
+) -> dict[str, Any]:
+    APP.remove_team_profile(team_id, profile_id, {"actor_profile_id": user["profile_id"]})
+    return {"teams": APP.teams(), "sync_plan": APP.sync_plan()}
+
+
+@WEB_APP.get("/auth/{provider_name}/start")
+def start_oauth(
+    provider_name: str,
+    profile_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> RedirectResponse:
+    provider = APP.oauth_provider(provider_name)
+    if not provider.configured:
+        raise ValueError(f"{provider_name} OAuth is not configured")
+    selected_profile_id = profile_id_for_user(user, profile_id)
+    verifier = pkce_verifier()
+    state = APP.create_oauth_state(provider_name, verifier, selected_profile_id)
+    return RedirectResponse(provider.authorization_url(state, verifier))
+
+
+@WEB_APP.get("/auth/{provider_name}/callback")
+def finish_oauth(provider_name: str, request: Request) -> Any:
+    query = request.query_params
+    if "error" in query:
+        return HTMLResponse(f"<h1>OAuth error</h1><pre>{html_escape(query.get('error', ''))}</pre>")
+    code = query.get("code")
+    state = query.get("state")
+    if not code or not state:
+        return JSONResponse({"error": "Missing code or state"}, status_code=400)
+    state_data = APP.consume_oauth_state(state)
+    if not state_data or state_data[0] != provider_name:
+        return JSONResponse({"error": "Invalid or expired OAuth state"}, status_code=400)
+    provider = APP.oauth_provider(provider_name)
+    token = provider.exchange_code(code, state_data[1])
+    APP.save_oauth_token(provider_name, token, state_data[2])
+    try:
+        APP.discover_accounts(state_data[2])
+    except Exception:
+        pass
+    return RedirectResponse("/")
+
+
+@WEB_APP.get("/disconnect/{provider_name}")
+def disconnect_provider(
+    provider_name: str,
+    profile_id: int | None = Query(default=None),
+    user: dict[str, Any] = Depends(current_user),
+) -> RedirectResponse:
+    selected_profile_id = profile_id_for_user(user, profile_id)
+    if provider_name == "yandex":
+        APP.delete_yandex_credentials(selected_profile_id)
+    else:
+        APP.delete_oauth_token(provider_name, selected_profile_id)
+    return RedirectResponse("/")
+
+
+def set_session_cookie(response: JSONResponse, token: str) -> None:
+    response.set_cookie(
+        key=SESSION_COOKIE,
+        value=token,
+        max_age=SESSION_MAX_AGE,
+        path="/",
+        httponly=True,
+        samesite="lax",
+    )
 
 
 def first_value(value: object) -> str | None:
@@ -238,12 +367,6 @@ def first_value(value: object) -> str | None:
     if isinstance(value, list):
         return str(value[0]) if value else None
     return str(value)
-
-
-def query_payload(parsed: urllib.parse.ParseResult) -> dict[str, Any]:
-    query = urllib.parse.parse_qs(parsed.query)
-    actor_profile_id = first(query.get("actor_profile_id"))
-    return {"actor_profile_id": actor_profile_id}
 
 
 def html_escape(value: str) -> str:
@@ -260,7 +383,32 @@ def index_html() -> str:
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <main class="layout">
+  <section id="auth-view" class="auth-shell hidden">
+    <div class="auth-card">
+      <h1>Calendar Sync</h1>
+      <p>Войдите или зарегистрируйтесь, чтобы открыть личный профиль календарей.</p>
+      <div class="auth-choice">
+        <button id="auth-login-open" class="primary" type="button">Войти</button>
+        <button id="auth-register-open" type="button">Зарегистрироваться</button>
+      </div>
+      <div class="auth-forms">
+        <form id="login-form" class="auth-form hidden">
+          <h2>Вход</h2>
+          <input name="login" placeholder="Логин" autocomplete="username" required>
+          <input name="password" type="password" placeholder="Пароль" autocomplete="current-password" required>
+          <button type="submit" class="primary">Войти</button>
+        </form>
+        <form id="register-form" class="auth-form hidden">
+          <h2>Регистрация</h2>
+          <input name="login" placeholder="Логин" autocomplete="username" required>
+          <input name="password" type="password" placeholder="Пароль" autocomplete="new-password" required>
+          <button type="submit" class="primary">Создать аккаунт</button>
+        </form>
+      </div>
+      <div id="auth-message" class="errors"></div>
+    </div>
+  </section>
+  <main id="app-shell" class="layout hidden">
     <section class="topbar">
       <div>
         <h1>Calendar Sync</h1>
@@ -270,6 +418,7 @@ def index_html() -> str:
         <button id="profile-open" class="primary" title="Открыть профиль">Профиль</button>
         <button id="sync-now" title="Скопировать события между календарями команды">Синхронизировать</button>
         <button id="refresh" title="Загрузить события заново">Обновить события</button>
+        <button id="logout" title="Выйти из профиля">Выйти</button>
       </div>
     </section>
     <section class="schedule-shell">
@@ -365,10 +514,11 @@ def index_html() -> str:
 
 
 def main() -> None:
+    import uvicorn
+
     settings = APP.settings
-    server = ThreadingHTTPServer((settings.host, settings.port), Handler)
     print(f"Calendar Sync running at {settings.base_url}")
-    server.serve_forever()
+    uvicorn.run(WEB_APP, host=settings.host, port=settings.port)
 
 
 if __name__ == "__main__":

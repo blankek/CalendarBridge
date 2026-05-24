@@ -332,6 +332,40 @@ class AccountsTeamsTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 app.update_profile_role(leader_id, {"role": "developer", "actor_profile_id": leader_id})
 
+    def test_registration_creates_private_profile_and_defaults_roles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = self.make_app(tmp)
+
+            first = app.register_user({"login": "Boss", "password": "secret"})
+            second = app.register_user({"login": "Dev", "password": "secret"})
+
+            self.assertEqual(first["user"]["profile"]["role"], "leader")
+            self.assertEqual(second["user"]["profile"]["role"], "developer")
+            self.assertEqual(first["user"]["login"], "boss")
+            self.assertNotEqual(first["user"]["profile_id"], second["user"]["profile_id"])
+
+    def test_login_and_session_current_user(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = self.make_app(tmp)
+            registered = app.register_user({"login": "alice", "password": "secret"})
+
+            logged_in = app.login_user({"login": "alice", "password": "secret"})
+            current = app.current_user(logged_in["session_token"])
+
+            self.assertEqual(current["login"], "alice")
+            self.assertEqual(current["profile_id"], registered["user"]["profile_id"])
+
+            app.logout_user(logged_in["session_token"])
+            self.assertIsNone(app.current_user(logged_in["session_token"]))
+
+    def test_login_rejects_wrong_password(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            app = self.make_app(tmp)
+            app.register_user({"login": "alice", "password": "secret"})
+
+            with self.assertRaises(PermissionError):
+                app.login_user({"login": "alice", "password": "bad"})
+
 
 if __name__ == "__main__":
     unittest.main()

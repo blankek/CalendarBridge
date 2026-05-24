@@ -5,6 +5,14 @@ const fromEl = document.querySelector("#from");
 const toEl = document.querySelector("#to");
 const refreshEl = document.querySelector("#refresh");
 const syncNowEl = document.querySelector("#sync-now");
+const logoutEl = document.querySelector("#logout");
+const authViewEl = document.querySelector("#auth-view");
+const appShellEl = document.querySelector("#app-shell");
+const authLoginOpenEl = document.querySelector("#auth-login-open");
+const authRegisterOpenEl = document.querySelector("#auth-register-open");
+const loginForm = document.querySelector("#login-form");
+const registerForm = document.querySelector("#register-form");
+const authMessageEl = document.querySelector("#auth-message");
 const profileOpenEl = document.querySelector("#profile-open");
 const profileCloseEl = document.querySelector("#profile-close");
 const profilePanelEl = document.querySelector("#profile-panel");
@@ -33,6 +41,7 @@ const roleLabels = {
 let profilesCache = [];
 let accountsCache = [];
 let teamsCache = [];
+let currentUser = null;
 let selectedProfileId = Number(localStorage.getItem("calendarbridge.profile_id") || 0);
 let selectedTeamId = Number(localStorage.getItem("calendarbridge.team_id") || 0);
 
@@ -56,12 +65,20 @@ function currentProfile() {
   return profilesCache.find((profile) => profile.id === selectedProfileId) || null;
 }
 
+function ownProfileId() {
+  return Number(currentUser?.profile_id || 0);
+}
+
 function canManageTeams() {
   return ["manager", "leader"].includes(currentProfile()?.role);
 }
 
 function isLeader() {
   return currentProfile()?.role === "leader";
+}
+
+function profileVisibleInPicker(profile) {
+  return isLeader() || profile.id === ownProfileId();
 }
 
 function providerTitle(name) {
@@ -198,7 +215,7 @@ function renderProfiles(profiles) {
   if (!profiles.length) {
     profilesEl.innerHTML = `<article class="empty">Профилей пока нет. Первый созданный профиль автоматически станет руководителем.</article>`;
   } else {
-    profilesEl.innerHTML = profiles
+    profilesEl.innerHTML = profiles.filter(profileVisibleInPicker)
       .map((profile) => {
         const selected = profile.id === selectedProfileId;
         return `<article class="row-card ${selected ? "selected" : ""}">
@@ -238,16 +255,18 @@ function renderAccess() {
   });
   const roleSelect = profileForm.querySelector('select[name="role"]');
   if (roleSelect) roleSelect.disabled = !isLeader();
+  profileForm.classList.toggle("hidden", !isLeader());
   teamForm.classList.toggle("hidden", !canManageTeams());
   syncPlanEl.classList.toggle("hidden", !canManageTeams());
 }
 
 function renderProfileSelect() {
-  if (!profilesCache.some((profile) => profile.id === selectedProfileId)) {
-    selectedProfileId = profilesCache[0]?.id || 0;
+  const selectableProfiles = profilesCache.filter(profileVisibleInPicker);
+  if (!selectableProfiles.some((profile) => profile.id === selectedProfileId)) {
+    selectedProfileId = selectableProfiles[0]?.id || ownProfileId();
   }
   localStorage.setItem("calendarbridge.profile_id", String(selectedProfileId || ""));
-  profileSelectEl.innerHTML = profilesCache
+  profileSelectEl.innerHTML = selectableProfiles
     .map((profile) => `<option value="${profile.id}" ${profile.id === selectedProfileId ? "selected" : ""}>${escapeHtml(profile.display_name)}</option>`)
     .join("");
   const disabled = !selectedProfileId;
@@ -384,6 +403,9 @@ async function requestJson(url, options = {}) {
     ...options,
   });
   const payload = await response.json().catch(() => ({}));
+  if (response.status === 401 && !url.endsWith("/api/me")) {
+    showAuth();
+  }
   if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
   return payload;
 }
@@ -413,9 +435,10 @@ async function loadProviderStatus() {
 }
 
 async function loadDirectory() {
+  if (!selectedProfileId) selectedProfileId = ownProfileId();
   const [profiles, accounts, plan] = await Promise.all([
     requestJson("/api/profiles"),
-    requestJson("/api/accounts"),
+    requestJson(`/api/accounts?profile_id=${selectedProfileId}`),
     requestJson("/api/sync-plan"),
   ]);
   renderProfiles(profiles);
@@ -468,6 +491,46 @@ function formData(form) {
   return Object.fromEntries(new FormData(form).entries());
 }
 
+function openAuthForm(mode) {
+  const loginMode = mode === "login";
+  loginForm.classList.toggle("hidden", !loginMode);
+  registerForm.classList.toggle("hidden", loginMode);
+  authLoginOpenEl.classList.toggle("selected-action", loginMode);
+  authLoginOpenEl.classList.toggle("primary", !loginMode);
+  authRegisterOpenEl.classList.toggle("selected-action", !loginMode);
+}
+
+function showAuth(message = "") {
+  currentUser = null;
+  authMessageEl.textContent = message;
+  authViewEl.classList.remove("hidden");
+  appShellEl.classList.add("hidden");
+  loginForm.classList.add("hidden");
+  registerForm.classList.add("hidden");
+  authLoginOpenEl.classList.add("primary");
+  authLoginOpenEl.classList.remove("selected-action");
+  authRegisterOpenEl.classList.remove("selected-action");
+}
+
+async function showApp(user) {
+  currentUser = user;
+  selectedProfileId = Number(user.profile_id);
+  localStorage.setItem("calendarbridge.profile_id", String(selectedProfileId));
+  authMessageEl.textContent = "";
+  authViewEl.classList.add("hidden");
+  appShellEl.classList.remove("hidden");
+  await load();
+}
+
+async function initAuth() {
+  try {
+    const payload = await requestJson("/api/me");
+    await showApp(payload.user);
+  } catch (error) {
+    showAuth();
+  }
+}
+
 document.querySelectorAll(".tab").forEach((tab) => {
   tab.addEventListener("click", () => {
     document.querySelectorAll(".tab").forEach((item) => item.classList.remove("active"));
@@ -476,6 +539,9 @@ document.querySelectorAll(".tab").forEach((tab) => {
     document.querySelector(`#${tab.dataset.tab}-view`).classList.remove("hidden");
   });
 });
+
+authLoginOpenEl.addEventListener("click", () => openAuthForm("login"));
+authRegisterOpenEl.addEventListener("click", () => openAuthForm("register"));
 
 profileOpenEl.addEventListener("click", () => profilePanelEl.classList.remove("hidden"));
 profileCloseEl.addEventListener("click", () => profilePanelEl.classList.add("hidden"));
@@ -527,6 +593,7 @@ teamForm.addEventListener("submit", async (event) => {
 
 profileSelectEl.addEventListener("change", async () => {
   selectedProfileId = Number(profileSelectEl.value);
+  if (!isLeader()) selectedProfileId = ownProfileId();
   await refreshAll();
 });
 
@@ -560,6 +627,7 @@ document.body.addEventListener("click", async (event) => {
   const addTeamId = event.target.dataset.addMember;
   const removeMember = event.target.dataset.removeMember;
   if (selectProfileId) {
+    if (!isLeader() && Number(selectProfileId) !== ownProfileId()) return;
     selectedProfileId = Number(selectProfileId);
     await refreshAll();
   }
@@ -610,6 +678,41 @@ document.body.addEventListener("change", async (event) => {
   }
 });
 
+loginForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const payload = await requestJson("/api/login", {
+      method: "POST",
+      body: JSON.stringify(formData(loginForm)),
+    });
+    loginForm.reset();
+    await showApp(payload.user);
+  } catch (error) {
+    authMessageEl.textContent = error.message;
+  }
+});
+
+registerForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  try {
+    const payload = await requestJson("/api/register", {
+      method: "POST",
+      body: JSON.stringify(formData(registerForm)),
+    });
+    registerForm.reset();
+    await showApp(payload.user);
+  } catch (error) {
+    authMessageEl.textContent = error.message;
+  }
+});
+
+logoutEl.addEventListener("click", async () => {
+  await requestJson("/api/logout", { method: "POST" }).catch(() => ({}));
+  selectedProfileId = 0;
+  localStorage.removeItem("calendarbridge.profile_id");
+  showAuth();
+});
+
 initRange();
 refreshEl.textContent = refreshLabel;
 syncNowEl.textContent = syncLabel;
@@ -617,4 +720,4 @@ refreshEl.addEventListener("click", load);
 syncNowEl.addEventListener("click", runSyncNow);
 fromEl.addEventListener("change", loadEventsAndStatus);
 toEl.addEventListener("change", loadEventsAndStatus);
-load();
+initAuth();

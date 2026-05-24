@@ -56,15 +56,17 @@ class TokenStore:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS profile_oauth_tokens (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
                     profile_id INTEGER NOT NULL,
                     provider TEXT NOT NULL,
                     token_json TEXT NOT NULL,
                     updated_at INTEGER NOT NULL,
-                    PRIMARY KEY(profile_id, provider),
+                    UNIQUE(profile_id, provider),
                     FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
                 )
                 """
             )
+            self._migrate_profile_oauth_tokens_primary_key(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS profile_yandex_credentials (
@@ -86,6 +88,31 @@ class TokenStore:
                     role TEXT NOT NULL DEFAULT '',
                     created_at INTEGER NOT NULL,
                     updated_at INTEGER NOT NULL
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    login TEXT NOT NULL UNIQUE,
+                    password_salt TEXT NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    profile_id INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    updated_at INTEGER NOT NULL,
+                    FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS sessions (
+                    token TEXT PRIMARY KEY,
+                    user_id INTEGER NOT NULL,
+                    created_at INTEGER NOT NULL,
+                    expires_at INTEGER NOT NULL,
+                    FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
                 )
                 """
             )
@@ -143,15 +170,17 @@ class TokenStore:
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS team_profiles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
                     team_id INTEGER NOT NULL,
                     profile_id INTEGER NOT NULL,
                     created_at INTEGER NOT NULL,
-                    PRIMARY KEY(team_id, profile_id),
+                    UNIQUE(team_id, profile_id),
                     FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE,
                     FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
                 )
                 """
             )
+            self._migrate_team_profiles_primary_key(conn)
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS sync_mirrors (
@@ -211,6 +240,62 @@ class TokenStore:
         )
         conn.execute("DROP TABLE accounts_old")
 
+    def _migrate_profile_oauth_tokens_primary_key(self, conn: sqlite3.Connection) -> None:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(profile_oauth_tokens)").fetchall()}
+        if "id" in columns:
+            return
+        conn.execute("ALTER TABLE profile_oauth_tokens RENAME TO profile_oauth_tokens_old")
+        conn.execute(
+            """
+            CREATE TABLE profile_oauth_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                profile_id INTEGER NOT NULL,
+                provider TEXT NOT NULL,
+                token_json TEXT NOT NULL,
+                updated_at INTEGER NOT NULL,
+                UNIQUE(profile_id, provider),
+                FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO profile_oauth_tokens(profile_id, provider, token_json, updated_at)
+            SELECT profile_id, provider, token_json, updated_at
+            FROM profile_oauth_tokens_old
+            ORDER BY profile_id, provider
+            """
+        )
+        conn.execute("DROP TABLE profile_oauth_tokens_old")
+
+    def _migrate_team_profiles_primary_key(self, conn: sqlite3.Connection) -> None:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(team_profiles)").fetchall()}
+        if "id" in columns:
+            return
+        conn.execute("ALTER TABLE team_profiles RENAME TO team_profiles_old")
+        conn.execute(
+            """
+            CREATE TABLE team_profiles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                team_id INTEGER NOT NULL,
+                profile_id INTEGER NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE(team_id, profile_id),
+                FOREIGN KEY(team_id) REFERENCES teams(id) ON DELETE CASCADE,
+                FOREIGN KEY(profile_id) REFERENCES profiles(id) ON DELETE CASCADE
+            )
+            """
+        )
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO team_profiles(team_id, profile_id, created_at)
+            SELECT team_id, profile_id, created_at
+            FROM team_profiles_old
+            ORDER BY team_id, profile_id
+            """
+        )
+        conn.execute("DROP TABLE team_profiles_old")
+
     def create_profile(self, display_name: str, email: str = "", role: str = "") -> int:
         now = int(time.time())
         with self._connect() as conn:
@@ -223,6 +308,11 @@ class TokenStore:
     def count_profiles(self) -> int:
         with self._connect() as conn:
             row = conn.execute("SELECT COUNT(*) FROM profiles").fetchone()
+        return int(row[0])
+
+    def count_users(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
         return int(row[0])
 
     def count_profiles_by_role(self, role: str) -> int:
@@ -269,10 +359,81 @@ class TokenStore:
 
     def delete_profile(self, profile_id: int) -> None:
         with self._connect() as conn:
+            user_rows = conn.execute("SELECT id FROM users WHERE profile_id = ?", (profile_id,)).fetchall()
+            for row in user_rows:
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(row[0]),))
+            conn.execute("DELETE FROM users WHERE profile_id = ?", (profile_id,))
             conn.execute("DELETE FROM team_profiles WHERE profile_id = ?", (profile_id,))
             conn.execute("DELETE FROM profile_yandex_credentials WHERE profile_id = ?", (profile_id,))
             conn.execute("UPDATE accounts SET profile_id = NULL, updated_at = ? WHERE profile_id = ?", (int(time.time()), profile_id))
             conn.execute("DELETE FROM profiles WHERE id = ?", (profile_id,))
+
+    def create_user(self, login: str, password_salt: str, password_hash: str, profile_id: int) -> int:
+        now = int(time.time())
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO users(login, password_salt, password_hash, profile_id, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (login, password_salt, password_hash, profile_id, now, now),
+            )
+        return int(cur.lastrowid)
+
+    def get_user_by_login(self, login: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                """
+                SELECT id, login, password_salt, password_hash, profile_id, created_at, updated_at
+                FROM users
+                WHERE lower(login) = lower(?)
+                """,
+                (login,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def get_user_by_id(self, user_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                """
+                SELECT id, login, password_salt, password_hash, profile_id, created_at, updated_at
+                FROM users
+                WHERE id = ?
+                """,
+                (user_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def create_session(self, user_id: int, ttl_seconds: int = 7 * 24 * 60 * 60) -> str:
+        now = int(time.time())
+        token = secrets.token_urlsafe(32)
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO sessions(token, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+                (token, user_id, now, now + ttl_seconds),
+            )
+        return token
+
+    def get_session(self, token: str) -> dict[str, Any] | None:
+        now = int(time.time())
+        with self._connect() as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+            row = conn.execute(
+                """
+                SELECT token, user_id, created_at, expires_at
+                FROM sessions
+                WHERE token = ?
+                """,
+                (token,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def delete_session(self, token: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE token = ?", (token,))
 
     def create_state(self, provider: str, code_verifier: str, profile_id: int | None = None) -> str:
         state = secrets.token_urlsafe(32)
